@@ -102,6 +102,9 @@ login item with the value as its password. Bitwarden is a backup, not a
 backend: `bw` is too slow and needs an unlocked session. Nothing is ever
 deleted on either side; restore keeps a local value that differs unless
 `--force`. Values travel over pipes only, never argv or the terminal.
+Both directions compare against the OS store only, never the
+`~/.accessTokens` fallback: a key that only that file holds is restored into
+the store, and an empty store entry is never backed up with the file's value.
 
 ## CLI Tools
 
@@ -109,7 +112,7 @@ Installed next to the library: `~/.local/bin` from source, `/usr/bin` or the Hom
 
 | Tool | Description |
 |------|-------------|
-| `secrets-doctor [KEY\|PREFIX ...]` | Diagnose secret propagation (store → exports file → shell env) without printing values. `--probe` flags empty/malformed stored values in-process; `--match REGEX` adds a shape check. Exit 0 = chain intact, 1 = broken. See `secrets-doctor --help`. |
+| `secrets-doctor [KEY\|PREFIX ...]` | Diagnose secret propagation (store → exports file → shell env) without printing values. `--probe` flags empty/malformed stored values in-process (the store's own value, not the `~/.accessTokens` fallback); `--match REGEX` adds a shape check. Exit 0 = chain intact, 1 = broken. See `secrets-doctor --help`. |
 
 ## Configuration
 
