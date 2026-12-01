@@ -456,6 +456,62 @@ for pair in "OPT_N:-n" "OPT_E:-e" "OPT_CAP_E:-E" "OPT_NEE:-neE"; do
     assert_eq "native backend value '$opt_value' printed exactly" "$opt_value" "$result"
 done
 
+# Test: __secret_get_native reads the store only. secret_get fills a missing
+# value from SECRETS_FILE_PATH (~/.accessTokens); secrets-backup and
+# secrets-doctor --probe compare the store itself and must not see that file.
+echo "-- __secret_get_native skips the file fallback --"
+NATIVE_DIR="$(mktemp -d)"
+printf 'FILE_ONLY_KEY=from-file\n' > "$NATIVE_DIR/tokens"
+for native_backend in libsecret credmanager; do
+    # shellcheck disable=SC2034  # read by secret_get / the file backend
+    result=$(
+        __SECRETS_BACKEND="$native_backend"
+        SECRETS_FILE_PATH="$NATIVE_DIR/tokens"
+        __secret_get_libsecret() { return 1; }
+        __secret_get_credmanager() { return 1; }
+        rc=0; out=$(__secret_get_native FILE_ONLY_KEY 2>&1) || rc=$?
+        echo "native=[$out] rc=$rc"
+        rc=0; out=$(__secret_get_native -a FILE_ONLY_KEY 2>&1) || rc=$?
+        echo "native-a=[$out] rc=$rc"
+        echo "get=[$(secret_get FILE_ONLY_KEY 2>/dev/null)]"
+    )
+    assert_contains "$native_backend: native read of a file-only key is empty, exit 1" "native=[] rc=1" "$result"
+    assert_contains "$native_backend: native -a read of a file-only key is empty, exit 1" "native-a=[] rc=1" "$result"
+    assert_contains "$native_backend: secret_get still falls back to the file" "get=[from-file]" "$result"
+done
+# shellcheck disable=SC2034  # read by secret_get / the file backend
+result=$(
+    __SECRETS_BACKEND="libsecret"
+    SECRETS_FILE_PATH="$NATIVE_DIR/tokens"
+    __secret_get_libsecret() { printf '%s' "from-store"; }
+    rc=0; out=$(__secret_get_native FILE_ONLY_KEY) || rc=$?
+    echo "native=[$out] rc=$rc"
+)
+assert_eq "native read returns the store's value, not the file's" "native=[from-store] rc=0" "$result"
+# shellcheck disable=SC2034  # read by the file backend
+result=$(
+    __SECRETS_BACKEND="file"
+    SECRETS_FILE_PATH="$NATIVE_DIR/tokens"
+    rc=0; out=$(__secret_get_native FILE_ONLY_KEY) || rc=$?
+    echo "native=[$out] rc=$rc"
+)
+assert_eq "file backend: the file is the store secret_list lists" "native=[from-file] rc=0" "$result"
+# Locked keychain: exit 2 from the native read, and secret_get still records
+# security's raw code in this shell
+result=$(
+    PATH="$STUB_DIR:$PATH"
+    __SECRETS_BACKEND="keychain"
+    export STUB_SECURITY_FIND_RC=36
+    rc=0; __secret_get_native "$stub_key" >/dev/null 2>&1 || rc=$?
+    echo "native rc=$rc"
+    __SECRETS_LAST_RC=0
+    secret_get "$stub_key" >/dev/null 2>&1 || true
+    echo "last-rc=$__SECRETS_LAST_RC"
+)
+assert_contains "locked keychain: native read exits 2" "native rc=2" "$result"
+assert_contains "locked keychain: secret_get keeps __SECRETS_LAST_RC in the caller's shell" "last-rc=36" "$result"
+rm -rf "$NATIVE_DIR"
+
 # Test: secret_fz prints and copies an option-like value unchanged. xclip is
 # stubbed and Wayland unset so the xclip branch runs; skipped where pbcopy
 # exists (it takes precedence on macOS).

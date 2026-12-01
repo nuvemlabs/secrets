@@ -60,15 +60,25 @@ assert_not_contains() {
 
 SECRET_VALUE="stub-value-abcdef-123456"
 
+# Shaped like secrets.sh: __secret_get_native reads the store only, and
+# secret() falls back to the flat file, which holds FILEKEY (a store entry
+# with an empty value).
 cat > "$TMPDIR_TEST/stub-lib.sh" << EOF
-secret() {
+__secret_get_native() {
     case "\$1" in
         GOODKEY)  printf '%s' "$SECRET_VALUE" ;;
-        EMPTYKEY) printf '' ;;
         CTRLKEY)  printf 'ab\ncd' ;;
+        *)        return 1 ;;
     esac
 }
-secret_list() { printf 'GOODKEY\nEMPTYKEY\nCTRLKEY\nORPHANKEY\nkebab-key\n'; }
+secret() {
+    __secret_get_native "\$1" && return 0
+    case "\$1" in
+        FILEKEY) printf '%s' "$SECRET_VALUE" ;;
+        *)       return 1 ;;
+    esac
+}
+secret_list() { printf 'GOODKEY\nEMPTYKEY\nCTRLKEY\nORPHANKEY\nkebab-key\nFILEKEY\n'; }
 EOF
 
 cat > "$TMPDIR_TEST/stub-exports.sh" << 'EOF'
@@ -93,6 +103,7 @@ __SECRETS_BACKEND=keychain
 __secret_keychain_locked() { return 0; }
 echo "\${SECRETS_AUTO_UNLOCK:-unset}" > "$TMPDIR_TEST/auto-unlock-seen"
 secret() { touch "$TMPDIR_TEST/secret-called"; printf '%s' "$SECRET_VALUE"; }
+__secret_get_native() { touch "$TMPDIR_TEST/secret-called"; printf '%s' "$SECRET_VALUE"; }
 secret_list() { printf 'GOODKEY\nEMPTYKEY\nCTRLKEY\nORPHANKEY\n'; }
 EOF
 
@@ -140,6 +151,12 @@ assert_eq "probe with broken keys exits 1" "1" "$rc"
 assert_contains "probe flags EMPTY" "$out" "EMPTY"
 assert_contains "probe flags ctrl-chars" "$out" "ctrl-chars"
 assert_contains "probe passes good key" "$out" "ok*"
+
+# Probe reads the store itself: an empty store entry that only the flat file
+# (~/.accessTokens) fills is EMPTY, not ok*
+out="$(run_doctor --store-only --probe FILEKEY)" && rc=0 || rc=$?
+assert_eq "probe of a file-only value exits 1" "1" "$rc"
+assert_eq "probe of a file-only value reports STORE EMPTY" "EMPTY" "$(awk '$1 == "FILEKEY" { print $2 }' <<<"$out")"
 
 # Match mode: pass and fail
 out="$(run_doctor --match '^stub-value-' GOODKEY)"; rc=$?
