@@ -326,7 +326,8 @@ Usage: secret set KEY [VALUE]   (or: secret_set KEY [VALUE])
 
 Store a secret in the native secret store ($SECRETS_SERVICE service).
 Without VALUE it is read from stdin: a hidden prompt on a terminal, the
-first line of a pipe otherwise. Either way it stays out of shell history.
+first line of a pipe otherwise (it warns on stderr when the pipe had more
+lines). Either way it stays out of shell history.
 
 Examples:
   secret set OPENAI_API_KEY               # prompts, input hidden
@@ -338,6 +339,7 @@ EOF
 
     local key="${1:-}"
     local value="${2:-}"
+    local ignored_lines=0
     if [[ -n "$key" && $# -lt 2 ]]; then
         if [[ -t 0 ]]; then
             printf 'Value for %s: ' "$key" >&2
@@ -345,27 +347,51 @@ EOF
             printf '\n' >&2
         else
             IFS= read -r value || true
+            # Only the first line is stored (`pass show` puts metadata after
+            # the password), but say so when more came: a multi-line
+            # credential piped in would otherwise be cut to its first line
+            # silently. Builtins only, so the rest never reaches a child
+            # process or a temp file.
+            local rest="" rest_line
+            IFS= read -r -d '' rest || true
+            while [[ -n "$rest" ]]; do
+                rest_line="${rest%%$'\n'*}"
+                if [[ "$rest" == *$'\n'* ]]; then rest="${rest#*$'\n'}"; else rest=""; fi
+                if [[ "$rest_line" == *[![:space:]]* ]]; then ignored_lines=$((ignored_lines + 1)); fi
+            done
+            unset rest rest_line
         fi
     fi
     [[ -z "$key" || -z "$value" ]] && { echo "Usage: secret_set KEY VALUE (use -h for help)" >&2; return 1; }
 
     local backend="$__SECRETS_BACKEND"
+    local rc=0
 
     case "$backend" in
         keychain)
-            __secret_set_keychain "$key" "$value"
+            __secret_set_keychain "$key" "$value" || rc=$?
             ;;
         credmanager)
-            __secret_set_credmanager "$key" "$value"
+            __secret_set_credmanager "$key" "$value" || rc=$?
             ;;
         libsecret)
-            __secret_set_libsecret "$key" "$value"
+            __secret_set_libsecret "$key" "$value" || rc=$?
             ;;
         file)
             echo "No native secret store available. Cannot store secrets with file backend." >&2
             return 1
             ;;
     esac
+
+    if (( rc == 0 && ignored_lines > 0 )); then
+        if [[ "$backend" == "keychain" ]]; then
+            echo "secret set: stored the first line only; $ignored_lines more line(s) ignored. The keychain backend cannot store a multi-line value." >&2
+        else
+            # shellcheck disable=SC2016  # the $(cat file) is advice to print, not to run
+            echo "secret set: stored the first line only; $ignored_lines more line(s) ignored. For a multi-line value pass it as VALUE: secret set $key \"\$(cat file)\"" >&2
+        fi
+    fi
+    return "$rc"
 }
 
 secret_delete() {

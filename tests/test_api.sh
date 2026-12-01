@@ -307,6 +307,69 @@ assert_contains "secret service -l lists stored services once each" "alpha beta 
 assert_contains "secret service -p switches to the picked service" "picked=bridge:proj" "$svc_out"
 assert_eq "secret service in a subshell leaves this shell alone" "secrets-test-$$" "$SECRETS_SERVICE"
 
+# Test: secret_set without VALUE stores the first line of a pipe and warns on
+# stderr when more lines came (store stubbed). The ignored text must never be
+# printed.
+echo "-- secret_set warns about ignored piped lines --"
+SET_DIR="$(mktemp -d)"
+# Runs secret_set KEY on the given stdin with backend $1 stubbed to write the
+# value to $SET_DIR/stored and exit with $STUB_SET_RC; prints the exit code.
+piped_set() {
+    local backend="$1"
+    : > "$SET_DIR/stored"
+    (
+        # shellcheck disable=SC2034  # read by secret_set
+        __SECRETS_BACKEND="$backend"
+        eval "__secret_set_${backend}() { printf '%s' \"\$2\" > \"$SET_DIR/stored\"; return \"\${STUB_SET_RC:-0}\"; }"
+        rc=0
+        secret_set "SET_KEY" >"$SET_DIR/stdout" 2>"$SET_DIR/stderr" || rc=$?
+        echo "$rc"
+    )
+}
+for input_case in "one line:a\n" "no trailing newline:a" "trailing blank lines:a\n\n  \n"; do
+    label="${input_case%%:*}"
+    # shellcheck disable=SC2059  # the case's escapes are the input
+    rc=$(printf "${input_case#*:}" | piped_set libsecret)
+    assert_eq "$label: exit 0" "0" "$rc"
+    assert_eq "$label: stores the line" "a" "$(cat "$SET_DIR/stored")"
+    assert_eq "$label: no stderr" "" "$(cat "$SET_DIR/stderr")"
+done
+rc=$(printf 'a\nIGNORED-SECRET-TAIL\n' | piped_set libsecret)
+err="$(cat "$SET_DIR/stderr")"
+assert_eq "two lines: exit 0 (pass show | secret set keeps working)" "0" "$rc"
+assert_eq "two lines: stores the first line" "a" "$(cat "$SET_DIR/stored")"
+assert_contains "two lines: stderr says 1 line was ignored" "stored the first line only; 1 more line(s) ignored." "$err"
+assert_contains "two lines: stderr says how to store a multi-line value" "pass it as VALUE: secret set SET_KEY \"\$(cat file)\"" "$err"
+assert_eq "two lines: nothing on stdout" "" "$(cat "$SET_DIR/stdout")"
+if grep -q IGNORED-SECRET-TAIL "$SET_DIR/stdout" "$SET_DIR/stderr"; then
+    echo "  FAIL: the ignored text was printed"
+    (( FAIL_COUNT++ )) || true
+else
+    echo "  PASS: the ignored text is never printed"
+    (( PASS_COUNT++ )) || true
+fi
+printf -- '-----BEGIN PRIVATE KEY-----\nMIIE\nabcd\n\n-----END PRIVATE KEY-----' | piped_set libsecret >/dev/null
+assert_contains "PEM without a final newline: counts the 3 non-blank lines after the first" "3 more line(s) ignored" "$(cat "$SET_DIR/stderr")"
+rc=$(printf 'a\nb\n' | piped_set keychain)
+err="$(cat "$SET_DIR/stderr")"
+assert_eq "keychain, two lines: exit 0" "0" "$rc"
+assert_contains "keychain, two lines: says the backend cannot store multi-line values" "keychain backend cannot store a multi-line value" "$err"
+rc=$(printf 'a\nb\n' | STUB_SET_RC=5 piped_set libsecret)
+assert_eq "failed store: the backend's exit code" "5" "$rc"
+assert_eq "failed store: no 'stored' warning" "" "$(cat "$SET_DIR/stderr")"
+if command -v zsh &>/dev/null; then
+    zsh_out=$(printf 'a\nb\nc\n' | SECRETS_SERVICE="$SECRETS_SERVICE" SET_DIR="$SET_DIR" zsh -c '
+        source "$1"
+        __SECRETS_BACKEND=libsecret
+        __secret_set_libsecret() { printf "%s" "$2" > "$SET_DIR/stored"; }
+        secret_set SET_KEY 2>&1; echo "rc=$? stored=$(cat "$SET_DIR/stored")"' _ "$SCRIPT_DIR/../secrets.sh")
+    assert_contains "zsh: two ignored lines reported" "2 more line(s) ignored" "$zsh_out"
+    assert_contains "zsh: first line stored, exit 0" "rc=0 stored=a" "$zsh_out"
+else
+    echo "  SKIP: zsh not installed"
+fi
+rm -rf "$SET_DIR"
+
 # Test: secret --help prints usage (works on all backends)
 echo "-- secret --help --"
 help_output=$(secret --help 2>&1)
