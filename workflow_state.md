@@ -155,3 +155,14 @@ Goal: `secret restore` on a new machine writes every Bitwarden key into the OS s
 ### Log
 - All 9 suites pass (api 86, aur_watch 52, backup 78, credmanager 24, doctor 41, file 11, install 16, keychain 39, libsecret 12); shellcheck 0.11.0 `-s bash -S warning` clean; zsh: native read, fallback, locked keychain (rc 2, `__SECRETS_LAST_RC`=36) checked by hand
 - Mutation: backup with today's `secret_get` read fails 16 of the new asserts (main's whole script: 22); doctor probing via `secret` fails 2; a native read that falls back to the file fails 4 in test_api. Status: REVIEW
+
+## 2026-12-02 — #594 `secret set` warns when a pipe had more lines than it stored (branch steward/594)
+
+Goal: a multi-line credential piped into `secret set KEY` is no longer cut to its first line silently; D8's first-line rule stays.
+
+### Decisions
+- D22 (2026-12-02) api: the rest of a pipe is drained with builtins only (`read -d ''` plus parameter expansion; no here-string, which bash < 5.1 backs with a temp file); the warning counts non-blank lines only, so a trailing blank line is not "ignored"; it prints only after the store succeeds (it says "stored") and the exit status stays the backend's, so `pass show | secret set` still returns 0; on keychain the hint says that backend cannot hold a multi-line value instead of suggesting VALUE — assumptions: blank padding after a password is not lost content — undo: revert the steward/594 secrets.sh commit
+
+### Log
+- All 9 suites pass (api 108 incl. 22 new, aur_watch 52, backup 78, credmanager 24, doctor 41, file 11, install 16, keychain 39, libsecret 12); shellcheck 0.10.0 `-s bash -S warning` clean; zsh path covered in test_api
+- Mutation: with the warning disabled, 5 of the new asserts fail. Status: REVIEW
