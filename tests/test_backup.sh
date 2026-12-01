@@ -56,11 +56,32 @@ assert_not_contains() {
 export STORE="$T/store" BW_STATE="$T/vault"
 mkdir -p "$STORE" "$BW_STATE" "$T/bin"
 
-# Library stub: $STORE/<service>/<key> holds the value
+# Library stub, shaped like secrets.sh: $STORE/<service>/<key> is the native
+# store (an empty file is a listed key without a value), $SECRETS_FILE_PATH the
+# service-less ~/.accessTokens that secret_get falls back to. $STORE/.locked
+# makes every native read fail like a locked keychain (exit 2).
+export SECRETS_FILE_PATH="$T/accessTokens"
 cat > "$T/lib.sh" <<'EOF'
 : "${SECRETS_SERVICE:=secrets}"
-secret_get() { [[ -f "$STORE/$SECRETS_SERVICE/$1" ]] && cat "$STORE/$SECRETS_SERVICE/$1"; }
-secret_set() { mkdir -p "$STORE/$SECRETS_SERVICE"; printf '%s' "$2" > "$STORE/$SECRETS_SERVICE/$1"; }
+__secret_get_native() {
+    [[ "$1" == -a ]] && shift
+    [[ -e "$STORE/.locked" ]] && { echo "[secrets] keychain is locked" >&2; return 2; }
+    [[ -s "$STORE/$SECRETS_SERVICE/$1" ]] || return 1
+    cat "$STORE/$SECRETS_SERVICE/$1"
+}
+secret_get() {
+    local rc=0 line
+    __secret_get_native "$@" || rc=$?
+    [[ $rc -eq 1 && -f "$SECRETS_FILE_PATH" ]] || return $rc
+    while IFS= read -r line; do
+        [[ "$line" == "$1="* ]] && { printf '%s\n' "${line#*=}"; return 0; }
+    done < "$SECRETS_FILE_PATH"
+    return 1
+}
+secret_set() {
+    [[ -e "$STORE/.locked" ]] && return 2
+    mkdir -p "$STORE/$SECRETS_SERVICE"; printf '%s' "$2" > "$STORE/$SECRETS_SERVICE/$1"
+}
 secret_list() {
     if [[ "${1:-}" == -a ]]; then
         (cd "$STORE" && for f in */*; do [[ -f "$f" ]] && echo "${f%%/*}:${f#*/}"; done)
@@ -244,6 +265,104 @@ assert_eq "pull -a restores the colon service" "bridge-value" "$(cat "$STORE/bri
 echo "-- pull of a service with no folder --"
 out=$(SECRETS_SERVICE=nothing run pull)
 assert_contains "missing folder is reported" "no folder secrets/nothing" "$out"
+
+echo "-- pull compares the store, not the ~/.accessTokens fallback --"
+# A new machine: empty store, but the old flat file holds KEY_A with the same
+# value and KEY_B with a different one. Both must still reach the store.
+rm -rf "$STORE"; mkdir -p "$STORE"
+printf 'KEY_A=%s\nKEY_B=file-differs\n' "$SECRET_A" > "$SECRETS_FILE_PATH"
+out=$(run pull -n)
+assert_contains "dry run: keys only the file holds would be created" "created 2, updated 0, unchanged 0" "$out"
+out=$(run pull)
+assert_contains "same value in the file: still created in the store" "created    KEY_A" "$out"
+assert_contains "different value in the file: still created in the store" "created    KEY_B" "$out"
+assert_not_contains "the file never makes a key 'kept'" "$out" "kept"
+assert_eq "KEY_A written to the store" "$SECRET_A" "$(cat "$STORE/svc/KEY_A" 2>/dev/null)"
+assert_eq "KEY_B written to the store with Bitwarden's value" "rotated" "$(cat "$STORE/svc/KEY_B" 2>/dev/null)"
+
+echo "-- pull with a locked store --"
+rm -rf "$STORE"; mkdir -p "$STORE"; touch "$STORE/.locked"
+rc=0; out=$(run pull -n) || rc=$?
+assert_eq "dry run: locked store exits 1" "1" "$rc"
+assert_contains "dry run: locked key is FAILED, not missing" "FAILED     KEY_A" "$out"
+rc=0; out=$(run pull) || rc=$?
+assert_eq "locked store exits 1" "1" "$rc"
+assert_contains "locked key is FAILED" "FAILED     KEY_B" "$out"
+assert_not_contains "locked key is not created" "$out" "created    "
+assert_eq "nothing written to a locked store" "no" "$([[ -e "$STORE/svc" ]] && echo yes || echo no)"
+
+echo "-- push never uploads the file's value for an empty store entry --"
+rm -rf "$STORE"; mkdir -p "$STORE/svc"
+printf '%s' "$SECRET_A" > "$STORE/svc/KEY_A"
+: > "$STORE/svc/KEY_B"
+printf 'KEY_B=file-value\n' > "$SECRETS_FILE_PATH"
+rc=0; out=$(run push) || rc=$?
+assert_eq "empty store entry exits 1" "1" "$rc"
+assert_contains "empty store entry is FAILED" "FAILED     KEY_B (unreadable in store)" "$out"
+assert_eq "Bitwarden keeps its KEY_B" "rotated" "$(vault_value secrets/svc KEY_B)"
+
+echo "-- push with a locked store --"
+touch "$STORE/.locked"
+rc=0; out=$(run push) || rc=$?
+assert_eq "locked store push exits 1" "1" "$rc"
+assert_contains "locked key is FAILED on push" "FAILED     KEY_A (unreadable in store)" "$out"
+assert_eq "Bitwarden keeps its KEY_A" "$SECRET_A" "$(vault_value secrets/svc KEY_A)"
+
+echo "-- real secrets.sh, stubbed secret-tool --"
+if [[ "$OSTYPE" == darwin* ]] || command -v powershell.exe &>/dev/null; then
+    echo "  SKIP: the keychain/Credential Manager wins backend detection here"
+else
+    # secret-tool stub: $NATIVE/<service>/<key> holds the value
+    export NATIVE="$T/native"
+    mkdir -p "$NATIVE" "$T/bin-secret-tool"
+    cat > "$T/bin-secret-tool/secret-tool" <<'EOF'
+#!/bin/bash
+cmd="$1"; shift
+svc="" key=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        service) svc="$2"; shift 2 ;;
+        key)     key="$2"; shift 2 ;;
+        *)       shift ;;
+    esac
+done
+case "$cmd" in
+    lookup) [[ -n "$svc" && -f "$NATIVE/$svc/$key" ]] || exit 1; cat "$NATIVE/$svc/$key" ;;
+    store)  mkdir -p "$NATIVE/$svc"; cat > "$NATIVE/$svc/$key" ;;
+    search) for f in "$NATIVE/$svc"/*; do [[ -f "$f" ]] && echo "attribute.key = ${f##*/}" >&2; done; exit 0 ;;
+    *)      exit 1 ;;
+esac
+EOF
+    chmod +x "$T/bin-secret-tool/secret-tool"
+    run_real() {
+        PATH="$T/bin-secret-tool:$PATH" SECRETS_LIB="$SCRIPT_DIR/../secrets.sh" "$BACKUP" "$@" 2>&1
+    }
+    assert_eq "the real library picks the stubbed libsecret backend" "libsecret" \
+        "$(PATH="$T/bin-secret-tool:$PATH" bash -c 'source "$1"; echo "$__SECRETS_BACKEND"' _ "$SCRIPT_DIR/../secrets.sh")"
+
+    printf 'KEY_A=%s\nKEY_B=file-differs\n' "$SECRET_A" > "$SECRETS_FILE_PATH"
+    out=$(run_real pull)
+    assert_contains "real library: keys only the file holds are created" "created 2, updated 0, unchanged 0" "$out"
+    assert_eq "real library: KEY_A in the native store" "$SECRET_A" "$(cat "$NATIVE/svc/KEY_A" 2>/dev/null)"
+    assert_eq "real library: KEY_B in the native store" "rotated" "$(cat "$NATIVE/svc/KEY_B" 2>/dev/null)"
+    out=$(run_real pull)
+    assert_contains "real library: second pull reads them back from the store" "created 0, updated 0, unchanged 2" "$out"
+
+    mkdir -p "$NATIVE/svc"
+    printf '%s' "$SECRET_A" > "$NATIVE/svc/KEY_A"
+    : > "$NATIVE/svc/KEY_B"
+    printf 'KEY_B=file-value\n' > "$SECRETS_FILE_PATH"
+    rc=0; out=$(run_real push) || rc=$?
+    assert_eq "real library: empty native entry fails the push" "1" "$rc"
+    assert_contains "real library: empty native entry is FAILED" "FAILED     KEY_B (unreadable in store)" "$out"
+    assert_eq "real library: Bitwarden keeps its KEY_B" "rotated" "$(vault_value secrets/svc KEY_B)"
+fi
+
+# Back to the state the leak checks expect: store as pushed, no flat file
+rm -rf "$STORE" "$SECRETS_FILE_PATH"; mkdir -p "$STORE/svc" "$STORE/bridge:proj"
+printf '%s' "$SECRET_A" > "$STORE/svc/KEY_A"
+printf 'rotated' > "$STORE/svc/KEY_B"
+printf '%s' "bridge-value" > "$STORE/bridge:proj/KEY_C"
 
 echo "-- leak checks --"
 all_out=$(run push -a; run pull -a --force; run push -n)

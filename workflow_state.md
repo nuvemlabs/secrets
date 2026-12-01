@@ -144,3 +144,14 @@ Goal: `tests/test_aur_watch.sh` passes with any caller env and never writes the 
 
 ### Log
 - b8e2b84: test_backup 52/52 (14 new asserts: wait-then-run, timeout, logged-out, no-bw-unlock fallback; stub bw-unlock shadows the real one so the suite stays hermetic on a dotfiles machine). Mutation: main's script fails 6 of the new asserts. All 9 suites pass; shellcheck 0.11.0 clean. Status: REVIEW
+
+## 2026-12-02 — #593 backup/restore and doctor --probe read the store only (branch steward/593)
+
+Goal: `secret restore` on a new machine writes every Bitwarden key into the OS store, even one that `~/.accessTokens` also holds.
+
+### Decisions
+- D21 (2026-12-02) backup: `secrets-backup` push/pull and `secrets-doctor --probe` read values with `__secret_get_native` (the detected backend only); `secret_get` keeps its file fallback. Pull: 0 compare, 1 create, anything else (2 = keychain locked) FAILED, also in a dry run; push: an empty store entry is FAILED, never filled from the file. On the file backend the native read is the file itself (the store `secret_list` lists), so backup and doctor there behave as before — assumptions: the file is a read fallback, not a store to restore into; a listed key with no value is worth reporting, not uploading — undo: revert the steward/593 library and tool commits
+
+### Log
+- All 9 suites pass (api 86, aur_watch 52, backup 78, credmanager 24, doctor 41, file 11, install 16, keychain 39, libsecret 12); shellcheck 0.11.0 `-s bash -S warning` clean; zsh: native read, fallback, locked keychain (rc 2, `__SECRETS_LAST_RC`=36) checked by hand
+- Mutation: backup with today's `secret_get` read fails 16 of the new asserts (main's whole script: 22); doctor probing via `secret` fails 2; a native read that falls back to the file fails 4 in test_api. Status: REVIEW

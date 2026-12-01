@@ -234,56 +234,25 @@ EOF
 
     [[ -z "$key" ]] && { echo "Usage: secret get [-a|--all] KEY (use -h for help)" >&2; return 1; }
 
-    local backend="$__SECRETS_BACKEND"
-    local value=""
-
-    if [[ "$all_services" == true ]]; then
-        # Search across all services
-        case "$backend" in
-            keychain)
-                # $(...) runs in a subshell: re-record the exit code here so
-                # __SECRETS_LAST_RC is meaningful in this shell too.
-                value=$(__secret_get_keychain_any "$key")
-                __SECRETS_LAST_RC=$?
-                ;;
-            credmanager)
-                # credmanager has no cross-service search; try current service
-                value=$(__secret_get_credmanager "$key")
-                ;;
-            libsecret)
-                value=$(__secret_get_libsecret_any "$key")
-                ;;
-        esac
-    else
-        # Search only in current service
-        case "$backend" in
-            keychain)
-                value=$(__secret_get_keychain "$key")
-                __SECRETS_LAST_RC=$?
-                ;;
-            credmanager)
-                value=$(__secret_get_credmanager "$key")
-                ;;
-            libsecret)
-                value=$(__secret_get_libsecret "$key")
-                ;;
-        esac
-    fi
-
-    # A locked keychain (36) or a denied/cancelled prompt (51) is not a missing
-    # secret: report it and stop. Falling through to the file backend here
+    # Native store first. Called directly, not in $(...), so it prints the
+    # value itself and __SECRETS_LAST_RC lands in this shell. A locked
+    # keychain (2) is not a missing secret: falling through to the file here
     # would mask the real cause behind "not found".
-    if [[ "$backend" == "keychain" ]]; then
-        case "${__SECRETS_LAST_RC:-0}" in
-            36|51)
-                echo "[secrets] keychain is locked or access was denied (security exit $__SECRETS_LAST_RC) — run: secret_unlock" >&2
-                return 2
-                ;;
-        esac
+    local rc=0
+    if [[ "$all_services" == true ]]; then
+        __secret_get_native -a "$key" || rc=$?
+    else
+        __secret_get_native "$key" || rc=$?
     fi
+    case "$rc" in
+        0) return 0 ;;
+        2) return 2 ;;
+    esac
 
-    # Fallback to file if native store returned empty
-    if [[ -z "$value" ]]; then
+    # Fallback to file if native store returned empty (on the file backend
+    # the native read already was the file)
+    local value=""
+    if [[ "$__SECRETS_BACKEND" != "file" ]]; then
         value=$(__secret_get_file "$key")
     fi
 
@@ -293,6 +262,61 @@ EOF
         echo "Secret '$key' not found" >&2
         return 1
     fi
+}
+
+# __secret_get_native [-a] KEY: the value from the detected backend only,
+# without secret_get's fallback to ~/.accessTokens ($SECRETS_FILE_PATH). It
+# reads the store secret_list lists and secret_set writes, so tools that
+# compare or copy that store (secrets-backup, secrets-doctor --probe) see what
+# is really in it. On a machine with no OS store (file backend) that store is
+# the file itself. -a searches every service, as in secret_get.
+# Returns 0 and prints the value; 1 when the store has no value for KEY;
+# 2 when the keychain is locked or access was denied (said on stderr).
+# On the keychain backend __SECRETS_LAST_RC keeps security's raw exit code.
+__secret_get_native() {
+    local all_services=false key value=""
+    [[ "${1:-}" == "-a" ]] && { all_services=true; shift; }
+    key="${1:-}"
+    [[ -z "$key" ]] && return 1
+
+    case "$__SECRETS_BACKEND:$all_services" in
+        keychain:true)
+            # $(...) runs in a subshell: re-record the exit code here so
+            # __SECRETS_LAST_RC is meaningful in this shell too.
+            value=$(__secret_get_keychain_any "$key")
+            __SECRETS_LAST_RC=$?
+            ;;
+        keychain:false)
+            value=$(__secret_get_keychain "$key")
+            __SECRETS_LAST_RC=$?
+            ;;
+        credmanager:*)
+            # credmanager has no cross-service search; try current service
+            value=$(__secret_get_credmanager "$key")
+            ;;
+        libsecret:true)
+            value=$(__secret_get_libsecret_any "$key")
+            ;;
+        libsecret:false)
+            value=$(__secret_get_libsecret "$key")
+            ;;
+        file:*)
+            value=$(__secret_get_file "$key")
+            ;;
+    esac
+
+    # 36 = locked with no UI to prompt, 51 = prompt denied/cancelled
+    if [[ "$__SECRETS_BACKEND" == "keychain" ]]; then
+        case "${__SECRETS_LAST_RC:-0}" in
+            36|51)
+                echo "[secrets] keychain is locked or access was denied (security exit $__SECRETS_LAST_RC) — run: secret_unlock" >&2
+                return 2
+                ;;
+        esac
+    fi
+
+    [[ -n "$value" ]] || return 1
+    printf '%s\n' "$value"
 }
 
 secret_set() {
