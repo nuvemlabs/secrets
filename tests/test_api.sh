@@ -652,6 +652,106 @@ else
 fi
 rm -rf "$OPT_DIR"
 
+# Test: secret_fz -p previews names with spaces, quotes and $(...) as data.
+# fzf replaces {} with the single-quoted line and runs --preview with
+# `$SHELL -c`; the stub fzf below does the same for the first line it reads.
+# The library sits in a directory whose name holds a space and a quote, and
+# its wrapper forces the file backend (SECRETS_FILE_PATH) so the preview
+# shell never reaches a real store; it also records the service it sees.
+echo "-- secret_fz -p preview --"
+FZP_DIR="$(mktemp -d)"
+# shellcheck disable=SC2089  # the quote is part of the directory name
+FZP_LIB_DIR="$FZP_DIR/lib dir 'q'"
+mkdir -p "$FZP_LIB_DIR" "$FZP_DIR/bin"
+FZP_MARK="$FZP_DIR/mark"
+FZP_DOLLAR_KEY="x\$(touch $FZP_MARK)"
+printf '%s\n' "a b=space-value" "it's=quote-value" "$FZP_DOLLAR_KEY=dollar-value" > "$FZP_DIR/tokens"
+cat > "$FZP_LIB_DIR/secrets.sh" << 'EOF'
+source "$FZP_REAL_LIB"
+__SECRETS_BACKEND=file
+printf '%s\n' "$SECRETS_SERVICE" > "$FZP_DIR/service"
+EOF
+cat > "$FZP_DIR/bin/fzf" << 'EOF'
+#!/bin/bash
+IFS= read -r line
+preview=""
+for arg in "$@"; do
+    case "$arg" in --preview=*) preview="${arg#--preview=}" ;; esac
+done
+sq="'"
+esc="'\\''"
+quoted="'${line//$sq/$esc}'"
+"$SHELL" -c "${preview//\{\}/"$quoted"}" > "$FZP_DIR/preview" 2>&1
+EOF
+chmod +x "$FZP_DIR/bin/fzf"
+# fz_preview SHELL KEY [secret_fz flags...]: prints what the preview showed
+fz_preview() {
+    local preview_shell="$1" key="$2"
+    shift 2
+    : > "$FZP_DIR/preview"
+    (
+        PATH="$FZP_DIR/bin:$PATH"
+        # shellcheck disable=SC2030  # the override stays in this subshell
+        SHELL="$preview_shell"
+        SECRETS_DIR="$FZP_LIB_DIR"
+        export FZP_DIR FZP_REAL_LIB="$SCRIPT_DIR/../secrets.sh" SECRETS_FILE_PATH="$FZP_DIR/tokens"
+        secret_list() { printf '%s\n' "$FZP_KEY"; }
+        FZP_KEY="$key" secret_fz "$@" >/dev/null 2>&1 || true
+    )
+    cat "$FZP_DIR/preview"
+}
+fz_shells=("$(command -v bash)")
+if command -v zsh &>/dev/null; then
+    fz_shells+=("$(command -v zsh)")
+else
+    echo "  SKIP: zsh not installed (preview under SHELL=zsh)"
+fi
+for fz_shell in "${fz_shells[@]}"; do
+    label="SHELL=${fz_shell##*/}"
+    assert_eq "$label: a name with a space previews its value" "space-value" "$(fz_preview "$fz_shell" "a b" -p)"
+    assert_eq "$label: -a: a name with a space previews its value" "space-value" "$(fz_preview "$fz_shell" "a b" -a -p)"
+    assert_eq "$label: a name with a quote previews its value" "quote-value" "$(fz_preview "$fz_shell" "it's" -p)"
+    rm -f "$FZP_MARK"
+    assert_eq "$label: a name with \$(...) previews its value" "dollar-value" "$(fz_preview "$fz_shell" "$FZP_DOLLAR_KEY" -p)"
+    if [[ -e "$FZP_MARK" ]]; then
+        echo "  FAIL: $label: the \$(...) in a name ran as a command"
+        (( FAIL_COUNT++ )) || true
+    else
+        echo "  PASS: $label: the \$(...) in a name never runs"
+        (( PASS_COUNT++ )) || true
+    fi
+done
+fz_svc=$(
+    # shellcheck disable=SC2031  # set apart from the export in this subshell
+    export -n SECRETS_SERVICE
+    SECRETS_SERVICE="fz-unexported-$$"
+    fz_preview "$(command -v bash)" "a b" -p >/dev/null
+    cat "$FZP_DIR/service" 2>/dev/null || true
+)
+assert_eq "the preview uses the caller's unexported SECRETS_SERVICE" "fz-unexported-$$" "$fz_svc"
+# sfz is mostly called from an interactive zsh: the library sourced there
+# builds the same preview
+if command -v zsh &>/dev/null; then
+    : > "$FZP_DIR/preview"
+    rm -f "$FZP_MARK"
+    (
+        PATH="$FZP_DIR/bin:$PATH"
+        SHELL="$(command -v zsh)"
+        # shellcheck disable=SC2090  # the quote is part of the directory name
+        export FZP_DIR FZP_LIB_DIR FZP_KEY="$FZP_DOLLAR_KEY"
+        export FZP_REAL_LIB="$SCRIPT_DIR/../secrets.sh" SECRETS_FILE_PATH="$FZP_DIR/tokens"
+        # shellcheck disable=SC2016  # expanded by zsh
+        zsh -c '
+            source "$FZP_REAL_LIB"
+            SECRETS_DIR="$FZP_LIB_DIR"
+            secret_list() { printf "%s\n" "$FZP_KEY"; }
+            secret_fz -a -p >/dev/null 2>&1' || true
+    )
+    assert_eq "zsh caller: a name with \$(...) previews its value" "dollar-value" "$(cat "$FZP_DIR/preview")"
+    assert_eq "zsh caller: the \$(...) in a name never runs" "no-mark" "$([[ -e "$FZP_MARK" ]] && echo mark || echo no-mark)"
+fi
+rm -rf "$FZP_DIR"
+
 # ─────────────────────────────────────────────────────────────────────────────
 #   Results
 # ─────────────────────────────────────────────────────────────────────────────
