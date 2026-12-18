@@ -575,16 +575,23 @@ EOF
         return 1
     fi
 
+    # The preview runs in a new `$SHELL -c` (bash or zsh). fzf replaces a bare
+    # {} with the single-quoted line, so it must stay unquoted here: quoting
+    # it again would hand names with spaces, quotes or $(...) to that shell
+    # unquoted. The library path and service reach it through the
+    # environment, so a path with a quote, or a service set but not
+    # exported, still works.
     local fzf_opts=(--header="Select secret (Enter=print, Ctrl-C=cancel)")
     if [[ "$preview" == true ]]; then
+        # shellcheck disable=SC2016  # expanded by the preview shell
         fzf_opts+=(
-            --preview="source '$SECRETS_DIR/secrets.sh' 2>/dev/null; secret_get $all_flag '{}' 2>/dev/null || echo '[Access denied or not found]'"
+            --preview='source "$SECRETS_FZ_LIB" 2>/dev/null; secret_get '"$all_flag"' {} 2>/dev/null || echo "[Access denied or not found]"'
             --preview-window=down:3:wrap
         )
     fi
 
     local selected
-    selected=$(secret_list $all_flag | fzf "${fzf_opts[@]}")
+    selected=$(secret_list $all_flag | SECRETS_FZ_LIB="$SECRETS_DIR/secrets.sh" SECRETS_SERVICE="$SECRETS_SERVICE" fzf "${fzf_opts[@]}")
 
     [[ -z "$selected" ]] && return 0
 
