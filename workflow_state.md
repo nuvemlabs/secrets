@@ -178,3 +178,14 @@ Goal: a failed store (no Secret Service over ssh / in an LXC, any other `securit
 - All 9 suites pass (api 121 incl. 13 new, aur_watch 52, backup 78, credmanager 24, doctor 41, file 11, install 16, keychain 39, libsecret 17 incl. 5 new hermetic); shellcheck 0.11.0 `-s bash -S warning` clean
 - Real run, no session bus: `secret set E2E_KEY` (piped and as VALUE) prints secret-tool's "Cannot autolaunch D-Bus without X11 $DISPLAY" plus the new line, rc 1, value absent from stdout/stderr; a successful real store prints nothing
 - Mutation: no message in secret_set fails 5 asserts; dropping the keychain rc 2 exception fails 1; libsecret store back to 2>/dev/null fails 1. Status: REVIEW
+
+## 2026-12-19 — #686 `secret fz -p` passes the picked name to the preview quoted (branch steward/686)
+
+Goal: the fz preview shows names with spaces (macOS keychain services) and never runs a `$(...)` held in a name.
+
+### Decisions
+- D24 (2026-12-19) api: the preview uses fzf's bare `{}` and reads the library path and service from `SECRETS_FZ_LIB` / `SECRETS_SERVICE` set on the fzf command only (nothing exported into the caller's shell); the test points `SECRETS_DIR` at a wrapper in a directory named with a space and a quote that forces the file backend, so the preview never reaches a real store — assumptions: `$SHELL` is bash or zsh (fish was broken before and still is: the library is bash/zsh) — undo: revert the steward/686 secrets.sh commit
+
+### Log
+- Rebased on main after #685 (renumbered D23 → D24). All 9 suites pass (api 134 incl. 13 new, aur_watch 52, backup 78, credmanager 24, doctor 41, file 11, install 16, keychain 39, libsecret 17); shellcheck 0.11.0 `-s bash -S warning` clean; 0.12.0 adds SC2337 (grep -q in a pipe under pipefail) on 4 test files that predate this change, nothing else
+- Mutation: the new tests against main's secrets.sh fail 13 of 13. Real fzf 0.74.4 in a private tmux server, file backend: under bash and zsh `a b` and the `$(touch …)` name preview their values and the mark is never created. Status: REVIEW
