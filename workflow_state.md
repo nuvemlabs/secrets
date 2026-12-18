@@ -166,3 +166,15 @@ Goal: a multi-line credential piped into `secret set KEY` is no longer cut to it
 ### Log
 - All 9 suites pass (api 108 incl. 22 new, aur_watch 52, backup 78, credmanager 24, doctor 41, file 11, install 16, keychain 39, libsecret 12); shellcheck 0.10.0 `-s bash -S warning` clean; zsh path covered in test_api
 - Mutation: with the warning disabled, 5 of the new asserts fail. Status: REVIEW
+
+## 2026-12-19 — #685 `secret set` says so when the store refuses the value (branch steward/685)
+
+Goal: a failed store (no Secret Service over ssh / in an LXC, any other `security` failure) prints why instead of returning 1 silently.
+
+### Decisions
+- D23 (2026-12-19) api: `secret_set` prints `secret set: could not store 'KEY' in the <backend> store (exit N)` on any non-zero store status except keychain rc 2 (the backend's own newline/too-long refusal already printed); the exit code stays the backend's; libsecret `store` keeps secret-tool's stderr (get/list/clear stay quiet); credmanager already kept stderr (D18) and now also gets the summary line — assumptions: secret-tool reads the value on stdin and never echoes it (checked with a real run, no bus); keychain rc 2 from `security` itself is not a code it uses for these failures — undo: revert the steward/685 commits
+
+### Log
+- All 9 suites pass (api 121 incl. 13 new, aur_watch 52, backup 78, credmanager 24, doctor 41, file 11, install 16, keychain 39, libsecret 17 incl. 5 new hermetic); shellcheck 0.11.0 `-s bash -S warning` clean
+- Real run, no session bus: `secret set E2E_KEY` (piped and as VALUE) prints secret-tool's "Cannot autolaunch D-Bus without X11 $DISPLAY" plus the new line, rc 1, value absent from stdout/stderr; a successful real store prints nothing
+- Mutation: no message in secret_set fails 5 asserts; dropping the keychain rc 2 exception fails 1; libsecret store back to 2>/dev/null fails 1. Status: REVIEW

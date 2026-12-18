@@ -1,16 +1,11 @@
 #!/bin/bash
 # test_libsecret.sh - Tests for Linux libsecret backend
 #
-# Uses a unique test namespace to avoid polluting real secrets.
-# Automatically cleans up test entries on exit.
+# The hermetic tests stub `secret-tool` and run anywhere; the live tests need
+# a real secret-tool and Secret Service, use a unique test namespace to avoid
+# polluting real secrets, and clean up their entries on exit.
 
 set -euo pipefail
-
-# Skip if secret-tool is not available
-if ! command -v secret-tool &>/dev/null; then
-    echo "SKIP: 'secret-tool' not found (libsecret-tools not installed)"
-    exit 0
-fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 #   Test Setup
@@ -26,12 +21,14 @@ SECRETS_SERVICE="secrets-test-$$"
 PASS_COUNT=0
 FAIL_COUNT=0
 TEST_KEYS=()
+STUB_DIR=""
 
 cleanup() {
     # Delete all test entries created during this run
-    for key in "${TEST_KEYS[@]}"; do
+    for key in ${TEST_KEYS+"${TEST_KEYS[@]}"}; do
         secret-tool clear service "$SECRETS_SERVICE" key "$key" 2>/dev/null || true
     done
+    [[ -n "${STUB_DIR:-}" ]] && rm -rf "$STUB_DIR"
 }
 trap cleanup EXIT
 
@@ -68,13 +65,65 @@ register_key() {
     TEST_KEYS+=("$1")
 }
 
-# ─────────────────────────────────────────────────────────────────────────────
-#   Tests
-# ─────────────────────────────────────────────────────────────────────────────
-
 echo "=== Linux libsecret Backend Tests ==="
 echo "  Service namespace: $SECRETS_SERVICE"
 echo ""
+
+# ─────────────────────────────────────────────────────────────────────────────
+#   Hermetic Tests (stubbed `secret-tool`, never touches a real keyring)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The stub fails a store the way secret-tool does with no D-Bus session (over
+# ssh, in a container): it reads the value on stdin, saves it so the test can
+# check it arrived, prints its reason on stderr and exits 1.
+STUB_DIR="$(mktemp -d)"
+cat > "$STUB_DIR/secret-tool" << 'EOF'
+#!/bin/bash
+cat > "$STUB_SECRET_TOOL_STDIN"
+echo 'secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY' >&2
+exit 1
+EOF
+chmod +x "$STUB_DIR/secret-tool"
+REAL_PATH="$PATH"
+PATH="$STUB_DIR:$PATH"
+export STUB_SECRET_TOOL_STDIN="$STUB_DIR/stdin"
+
+echo "-- stubbed: store fails (no D-Bus session) --"
+rc=0
+__secret_set_libsecret "stub-key" "STUB-SECRET-VALUE" >"$STUB_DIR/stdout" 2>"$STUB_DIR/stderr" || rc=$?
+if [[ $rc -ne 0 ]]; then
+    echo "  PASS: failed store returns non-zero ($rc)"
+    (( PASS_COUNT++ )) || true
+else
+    echo "  FAIL: failed store returned 0"
+    (( FAIL_COUNT++ )) || true
+fi
+assert_eq "secret-tool's reason reaches stderr" \
+    'secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY' "$(cat "$STUB_DIR/stderr")"
+assert_empty "nothing on stdout" "$(cat "$STUB_DIR/stdout")"
+assert_eq "the value went to secret-tool on stdin" "STUB-SECRET-VALUE" "$(cat "$STUB_SECRET_TOOL_STDIN")"
+if grep -q STUB-SECRET-VALUE "$STUB_DIR/stdout" "$STUB_DIR/stderr"; then
+    echo "  FAIL: the value was printed"
+    (( FAIL_COUNT++ )) || true
+else
+    echo "  PASS: the value is never printed"
+    (( PASS_COUNT++ )) || true
+fi
+
+# Restore the real secret-tool for the live tests below
+PATH="$REAL_PATH"
+unset STUB_SECRET_TOOL_STDIN
+
+# ─────────────────────────────────────────────────────────────────────────────
+#   Live Tests (real secret-tool and Secret Service)
+# ─────────────────────────────────────────────────────────────────────────────
+
+if ! command -v secret-tool &>/dev/null; then
+    echo "SKIP: live tests need 'secret-tool' (libsecret-tools not installed)"
+    echo ""
+    echo "=== Results: $PASS_COUNT passed, $FAIL_COUNT failed (live tests skipped) ==="
+    [[ "$FAIL_COUNT" -eq 0 ]]; exit
+fi
 
 # Test: set and get a secret
 echo "-- set/get --"

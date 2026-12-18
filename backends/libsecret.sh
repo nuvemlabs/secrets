@@ -22,7 +22,10 @@ __secret_get_libsecret() {
 __secret_set_libsecret() {
     local key="$1"
     local value="$2"
-    printf '%s' "$value" | secret-tool store --label="$key" service "$SECRETS_SERVICE" key "$key" 2>/dev/null
+    # stderr stays open: when the store fails (no D-Bus session over ssh or in
+    # a container, a locked collection) secret-tool's reason is the only clue.
+    # It reads the value on stdin and never echoes it.
+    printf '%s' "$value" | secret-tool store --label="$key" service "$SECRETS_SERVICE" key "$key"
 }
 
 __secret_delete_libsecret() {
