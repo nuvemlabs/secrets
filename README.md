@@ -57,7 +57,7 @@ A key spelled like a verb (`list`, `rm`, ...) must be read with `secret get <nam
 |---------|-------------|
 | `secret get KEY` | Get a secret value (also `secret KEY`) |
 | `secret get -a KEY` | Get a secret from any service (cross-service search) |
-| `secret set KEY` | Store a secret, value read from stdin: a hidden prompt on a terminal, the first line of a pipe otherwise (a warning on stderr says how many more lines it ignored). Keeps it out of shell history |
+| `secret set KEY` | Store a secret, value read from stdin: a hidden prompt on a terminal, the first line of a pipe otherwise (a warning on stderr says how many more lines it ignored). Keeps it out of shell history. When the store refuses the value (e.g. no keyring session over ssh) it says why on stderr and exits non-zero |
 | `secret set KEY VALUE` | Store a secret given on the command line |
 | `secret delete KEY` | Remove a secret (alias `rm`) |
 | `secret list` | List keys in the current service (alias `ls`) |

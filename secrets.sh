@@ -383,6 +383,13 @@ EOF
             ;;
     esac
 
+    # A failed store must not look like a saved one: the prompt comes back
+    # either way. The keychain's own refusals (newline, too long: rc 2) have
+    # already said why; every other failure gets one line here.
+    if (( rc != 0 )) && ! [[ "$backend" == "keychain" && $rc -eq 2 ]]; then
+        echo "secret set: could not store '$key' in the $backend store (exit $rc)" >&2
+    fi
+
     if (( rc == 0 && ignored_lines > 0 )); then
         if [[ "$backend" == "keychain" ]]; then
             echo "secret set: stored the first line only; $ignored_lines more line(s) ignored. The keychain backend cannot store a multi-line value." >&2

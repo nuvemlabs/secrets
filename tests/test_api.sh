@@ -354,9 +354,48 @@ rc=$(printf 'a\nb\n' | piped_set keychain)
 err="$(cat "$SET_DIR/stderr")"
 assert_eq "keychain, two lines: exit 0" "0" "$rc"
 assert_contains "keychain, two lines: says the backend cannot store multi-line values" "keychain backend cannot store a multi-line value" "$err"
-rc=$(printf 'a\nb\n' | STUB_SET_RC=5 piped_set libsecret)
+rc=$(printf 'FAILED-STORE-VALUE\nb\n' | STUB_SET_RC=5 piped_set libsecret)
+err="$(cat "$SET_DIR/stderr")"
 assert_eq "failed store: the backend's exit code" "5" "$rc"
-assert_eq "failed store: no 'stored' warning" "" "$(cat "$SET_DIR/stderr")"
+assert_eq "failed store: one line naming the key, store and exit code" \
+    "secret set: could not store 'SET_KEY' in the libsecret store (exit 5)" "$err"
+if [[ "$err" == *stored* ]]; then
+    echo "  FAIL: failed store: says 'stored'"
+    (( FAIL_COUNT++ )) || true
+else
+    echo "  PASS: failed store: never says 'stored'"
+    (( PASS_COUNT++ )) || true
+fi
+if grep -q FAILED-STORE-VALUE "$SET_DIR/stdout" "$SET_DIR/stderr"; then
+    echo "  FAIL: failed store: the value was printed"
+    (( FAIL_COUNT++ )) || true
+else
+    echo "  PASS: failed store: the value is never printed"
+    (( PASS_COUNT++ )) || true
+fi
+rc=$(printf 'a\n' | STUB_SET_RC=1 piped_set credmanager)
+assert_eq "credmanager failed store: exit 1" "1" "$rc"
+assert_eq "credmanager failed store: says so" \
+    "secret set: could not store 'SET_KEY' in the credmanager store (exit 1)" "$(cat "$SET_DIR/stderr")"
+rc=$(printf 'a\n' | STUB_SET_RC=36 piped_set keychain)
+assert_eq "keychain failed store (locked, 36): exit 36" "36" "$rc"
+assert_eq "keychain failed store (locked, 36): says so" \
+    "secret set: could not store 'SET_KEY' in the keychain store (exit 36)" "$(cat "$SET_DIR/stderr")"
+rc=$(printf 'a\n' | STUB_SET_RC=2 piped_set keychain)
+assert_eq "keychain refusal (2): exit 2" "2" "$rc"
+assert_eq "keychain refusal (2): no second line (the backend already said why)" "" "$(cat "$SET_DIR/stderr")"
+# VALUE given as an argument (no pipe): the same message, and the value stays out of it
+rc=0
+(
+    # shellcheck disable=SC2034  # read by secret_set
+    __SECRETS_BACKEND=libsecret
+    __secret_set_libsecret() { return 1; }
+    secret_set ARG_KEY "ARG-VALUE-SECRET" </dev/null >"$SET_DIR/stdout" 2>"$SET_DIR/stderr"
+) || rc=$?
+assert_eq "failed store with VALUE: exit 1" "1" "$rc"
+assert_eq "failed store with VALUE: says so" \
+    "secret set: could not store 'ARG_KEY' in the libsecret store (exit 1)" "$(cat "$SET_DIR/stderr")"
+assert_eq "failed store with VALUE: nothing on stdout" "" "$(cat "$SET_DIR/stdout")"
 if command -v zsh &>/dev/null; then
     zsh_out=$(printf 'a\nb\nc\n' | SECRETS_SERVICE="$SECRETS_SERVICE" SET_DIR="$SET_DIR" zsh -c '
         source "$1"
@@ -365,6 +404,13 @@ if command -v zsh &>/dev/null; then
         secret_set SET_KEY 2>&1; echo "rc=$? stored=$(cat "$SET_DIR/stored")"' _ "$SCRIPT_DIR/../secrets.sh")
     assert_contains "zsh: two ignored lines reported" "2 more line(s) ignored" "$zsh_out"
     assert_contains "zsh: first line stored, exit 0" "rc=0 stored=a" "$zsh_out"
+    zsh_out=$(printf 'a\n' | SECRETS_SERVICE="$SECRETS_SERVICE" zsh -c '
+        source "$1"
+        __SECRETS_BACKEND=libsecret
+        __secret_set_libsecret() { return 1; }
+        secret_set SET_KEY 2>&1; echo "rc=$?"' _ "$SCRIPT_DIR/../secrets.sh")
+    assert_contains "zsh: failed store says so" "could not store 'SET_KEY' in the libsecret store (exit 1)" "$zsh_out"
+    assert_contains "zsh: failed store keeps exit 1" "rc=1" "$zsh_out"
 else
     echo "  SKIP: zsh not installed"
 fi
